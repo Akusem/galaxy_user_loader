@@ -462,6 +462,7 @@ class EmailServer:
                 self.server.ehlo()
                 self.server.login(self.user, password)
         except Exception as error:
+            self.server = None
             self.c.print(
                 f"Couldn't connect to [italic green]SMTP server[/] due to: {error}"
             )
@@ -475,6 +476,12 @@ class EmailServer:
         body_fallback=LOGIN_MAIL_BODY_FALLBACK,
         success_message="",
     ):
+        if self.server is None:
+            self.c.print(
+                f":warning: [yellow]Couldn't send email to[/] [italic green]{email}[/], "
+                "not connected to the email server"
+            )
+            return
         msg = EmailMessage()
         msg["From"] = self.user
         msg["Subject"] = subject
@@ -492,7 +499,8 @@ class EmailServer:
             )
 
     def close(self):
-        self.server.close()
+        if self.server:
+            self.server.close()
 
 
 if __name__ == "__main__":
