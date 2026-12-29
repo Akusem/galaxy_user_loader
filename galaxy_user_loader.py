@@ -14,6 +14,7 @@ from InquirerPy import inquirer
 from InquirerPy.validator import ValidationError, PathValidator
 from rich import print
 from rich.console import Console
+from rich.markup import escape
 from rich.traceback import install
 
 # URL of the Galaxy instance
@@ -94,11 +95,12 @@ def add_users(c: Console):
     )
     save_password = inquirer.confirm("Save passwords ?", default=True).execute()
     if save_password:
-        password_file = PASSWORD_FILE.format(datetime.now().strftime("%Y_%m_%d-%I_%M"))
+        password_file = PASSWORD_FILE.format(datetime.now().strftime("%Y_%m_%d-%H_%M_%S"))
         c.print(f"[bold magenta]Will save password in file {password_file}")
         password_file = open(password_file, "w")
     else:
         c.print("[bold magenta]Will not save password")
+    failed_emails = []
     with c.status(f"[bold green] creating accounts"):
         for email in emails:
             if already_have_galaxy_account(gi, email):
@@ -112,7 +114,16 @@ def add_users(c: Console):
                 continue
             username = generate_username(email)
             password = generate_password()
-            create_galaxy_account(gi, username, email, password)
+            try:
+                create_galaxy_account(gi, username, email, password)
+            except ConnectionError as error:
+                # For example if another user already have this username
+                c.print(
+                    f"[bold red]Couldn't create[/] [italic green]{email}[/]"
+                    f" (username: {username}): {escape(str(error))}"
+                )
+                failed_emails.append(email)
+                continue
             c.print(f"Galaxy user [italic green]{email}[/] created :white_check_mark:")
             if save_password:
                 password_file.write(f"{email} : {password}\n")
@@ -123,7 +134,10 @@ def add_users(c: Console):
             )
 
         time.sleep(1)
-    c.print("[bold green]All accounts created/processed !")
+    if failed_emails:
+        c.print(f"[bold red]Accounts not created:[/] {', '.join(failed_emails)}")
+    else:
+        c.print("[bold green]All accounts created/processed !")
 
 
 def get_emails(message: str) -> List[str]:
@@ -197,21 +211,14 @@ def test_galaxy_connection(galaxy_instance: galaxy.GalaxyInstance):
 
 
 def already_have_galaxy_account(gi: galaxy.GalaxyInstance, email: str) -> bool:
-    users = gi.users.get_users(f_email=email)
-    return True if users else False
+    return email in get_users_id_by_mails(gi, [email])
 
 
 def already_have_a_deleted_galaxy_account(
     gi: galaxy.GalaxyInstance, email: str
 ) -> bool:
-    deleted_users = gi.users.get_users(f_email=email, deleted=True)
-    if deleted_users:
-        # If purged consider we can recreate an account so return False
-        if user_is_purged(gi, deleted_users[0]):
-            return False
-        return True
-    else:
-        return False
+    # Purged accounts are ignored, as we can recreate an account with the same email
+    return email in get_users_id_by_mails(gi, [email], deleted=True)
 
 
 def user_is_purged(gi: galaxy.GalaxyInstance, user_info):
@@ -220,7 +227,9 @@ def user_is_purged(gi: galaxy.GalaxyInstance, user_info):
 
 
 def generate_username(email: str) -> str:
-    """Take text before domain in email to generate username
+    """Take text before domain in email to generate username.
+    Galaxy only accepts lower-case letters, numbers, '.', '_' and '-' in it,
+    so other characters are replaced by '-': "Bob+Lab@mail.com" gives "bob-lab"
 
     Args:
         email (str): Email used to create account
@@ -228,7 +237,8 @@ def generate_username(email: str) -> str:
     Returns:
         str: An username
     """
-    return email.split("@")[0]
+    username = email.split("@")[0].lower()
+    return re.sub(r"[^a-z0-9._-]", "-", username)
 
 
 def generate_password(length=PASSWORD_LENGTH) -> str:
