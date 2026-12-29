@@ -6,7 +6,7 @@ import time
 import atexit
 import secrets
 import smtplib
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 from datetime import datetime
 from email.message import EmailMessage
 from bioblend import galaxy, ConnectionError
@@ -269,9 +269,19 @@ def purge_users_info(c: Console):
         c.print("[bold red] Aborting purge")
         sys.exit(0)
     gi = create_galaxy_instance()
-    ids = get_users_id_by_mails(gi, emails)
     with c.status(f"[bold green] Purging account"):
-        for id, email in zip(ids, emails):
+        # Galaxy refuses to purge an account that is not deleted, so delete them first
+        active_ids = get_users_id_by_mails(gi, emails)
+        for id in active_ids.values():
+            gi.users.delete_user(user_id=id)
+
+        # Contains the accounts deleted just above, and those that were already deleted
+        deleted_ids = get_users_id_by_mails(gi, emails, deleted=True)
+        for email in emails:
+            if email not in deleted_ids:
+                c.print(f"[yellow]No account to purge for[/] [italic green]{email}[/]")
+                continue
+            id = deleted_ids[email]
             gi.users.delete_user(user_id=id, purge=True)
             c.print(
                 f"User [italic green]{email}[/] (id: [italic blue]{id}[/]) [bold red]purged[/] from Galaxy"
@@ -279,20 +289,33 @@ def purge_users_info(c: Console):
         c.print("[bold green]All accounts [bold red]purged[/] !")
 
 
-def get_users_id_by_mails(gi: galaxy.GalaxyInstance, emails: List[str]) -> List[str]:
+def get_users_id_by_mails(
+    gi: galaxy.GalaxyInstance, emails: List[str], deleted: bool = False
+) -> Dict[str, str]:
     """From a list of users email, retrieve their internal galaxy IDs
 
     Args:
         gi (galaxy.GalaxyInstance): A Galaxy instance used to access galaxy
         emails (List[str]): A list of users emails
+        deleted (bool, optional): Search the deleted accounts instead of the active ones.
+            Accounts already purged are ignored. Defaults to False.
 
     Returns:
-        List[str]: A list of users ID
+        Dict[str, str]: The user ID of each email, emails without account are absent
     """
-    ids = [gi.users.get_users(f_email=email) for email in emails]
-    ids_deleted = [gi.users.get_users(f_email=email, deleted=True) for email in emails]
-    all_ids = ids + ids_deleted
-    return [id[0]["id"] for id in all_ids if id]
+    ids = {}
+    for email in emails:
+        # Galaxy also returns the emails that only contain this one:
+        # searching "bob@mail.com" finds "jimbob@mail.com" too
+        found_users = gi.users.get_users(f_email=email, deleted=deleted)
+        for user in found_users:
+            is_same_email = user["email"].lower() == email.lower()
+            if not is_same_email:
+                continue
+            if deleted and user_is_purged(gi, user):
+                continue
+            ids[email] = user["id"]
+    return ids
 
 
 def resend_users_info(c: Console):
